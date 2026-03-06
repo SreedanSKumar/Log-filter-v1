@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  vector:
+    image: timberio/vector:0.35.X-alpine
+    container_name: log_sieve_vector
+    # Mount the whole current directory to /app inside the container
+    volumes:
+      - ./:/app
+    # Explicitly tell Vector to use the config file from that mapped folder
+    command: --config /app/vector.toml
+    depends_on:
+      - fast_analyzer
+    networks:
+      - log_net
+
+  fast_analyzer:
+    build: 
+      context: ./profiler
+      dockerfile: Dockerfile
+    container_name: log_sieve_fast_analyzer
+    ports:
+      - "9000:9000"
+    networks:
+      - log_net
+
+networks:
+  log_net:
+    driver: bridge

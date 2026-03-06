@@ -1,0 +1,65 @@
+[sources.in]
+type = "file"
+# Notice the path change: /app/logs/...
+include = ["/app/logs/dummy_access.log"] 
+read_from = "beginning"
+
+[transforms.parse_json]
+type = "remap"
+inputs = ["in"]
+source = '''
+  . = parse_json!(.message)
+'''
+
+[transforms.filter_noise]
+type = "filter"
+inputs = ["parse_json"]
+condition = '''
+  to_int!(.status) != 200
+'''
+
+# The Regex Check (Rust Layer)
+[transforms.identify_attacks]
+type = "remap"
+inputs = ["filter_noise"]
+source = '''
+  .attack_type = null
+  
+  # --- THE FIX IS HERE ---
+  # We use (to_string(.field) ?? "") to safely handle missing data
+  
+  .path_str = to_string(.path) ?? ""
+  .msg_str = to_string(.message) ?? ""
+  .pay_str = to_string(.payload) ?? ""
+  
+  .full_content = .path_str + " " + .msg_str + " " + .pay_str
+
+  # Now .full_content is GUARANTEED to be a string, so match() is happy
+  if match(.full_content, r'(?i)(union\s+select|select\s+.*\s+from)') {
+    .attack_type = "SQL Injection"
+  } else if match(.full_content, r'(?i)(<script>|javascript:)') {
+    .attack_type = "XSS Attack"
+  } else if match(.full_content, r'(?i)(\.\./\.\./|/etc/passwd)') {
+    .attack_type = "Path Traversal"
+  } else if match(.full_content, r'(?i)(1=1|OR\s+\d+=\d+)') {
+    .attack_type = "Auth Bypass (SQLi)"
+  }
+'''
+
+[transforms.route_traffic]
+type = "route"
+inputs = ["identify_attacks"]
+route.known_attack = '!is_null(.attack_type)'
+route.unknown_suspicious = 'is_null(.attack_type)'
+
+[sinks.alert_console]
+type = "console"
+inputs = ["route_traffic.known_attack"]
+encoding.codec = "json"
+
+[sinks.to_python_agent]
+type = "socket"
+inputs = ["route_traffic.unknown_suspicious"]
+address = "fast_analyzer:9000"
+mode = "tcp"
+encoding.codec = "json"
